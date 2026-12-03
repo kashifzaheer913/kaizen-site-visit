@@ -18,3 +18,9 @@ Email -> 6-digit code email par -> login. Koi Google OAuth / Cloud setup nahi.
 
 ## Features
 Today City button (us din ki nayi entries me city auto), city search (Pakistan ke cities/towns), add / edit / delete, multi-select, filters (city bhi), Excel & PDF export (file ka naam user ke naam se).
+
+## Sync fix (v2.1)
+- Pending changes 20-20 ke batch me jati hain, timeout 60s, har 30s auto-retry, banner par tap = Sync now.
+- Error me asli wajah likhi aati hai.
+- Server reject kare to wo change `dead_<email>` me mehfooz rehti hai aur baqi queue nahi rukti.
+- `Code.gs` update karna zaroori hai: Apps Script me paste -> Deploy > Manage deployments > Edit > New version.

@@ -42,7 +42,7 @@ main{padding:14px 12px 110px;max-width:700px;margin:0 auto}
 .count{font-size:13px;color:var(--mute);font-weight:600}
 .exp{border:0;background:var(--navy);color:#fff;border-radius:12px;padding:9px 14px;font-size:13px;font-weight:700;display:flex;align-items:center;gap:6px}
 .exp svg{width:15px;height:15px;stroke:#fff;fill:none;stroke-width:2.4}
-.pend{display:none;background:#e0ecff;border-radius:12px;padding:9px 12px;margin:0 0 10px;font-size:13px;color:#1e3a8a}
+.pend{cursor:pointer;display:none;background:#e0ecff;border-radius:12px;padding:9px 12px;margin:0 0 10px;font-size:13px;color:#1e3a8a}
 .card{background:var(--card);border-radius:var(--r);padding:12px;margin-bottom:10px;display:flex;gap:12px;box-shadow:0 2px 10px rgba(15,23,42,.06)}
 .dt{width:54px;flex:none;border-radius:13px;background:var(--navy);color:#fff;text-align:center;padding:7px 0 6px;align-self:flex-start}
 .dt b{display:block;font-size:20px;line-height:1}
@@ -452,12 +452,17 @@ function cacheRows(){
 
 /* ================= NETWORK ================= */
 async function api(payload, ms){
-  const ctl = new AbortController(), to = setTimeout(()=>ctl.abort(), ms||25000);
+  const ctl = new AbortController(), to = setTimeout(()=>ctl.abort(), ms||60000);
   try {
     const r = await fetch(URL_, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(payload), signal: ctl.signal });
-    const j = await r.json();
-    if (j && j.auth===false) { sessionExpired(); throw new Error('auth'); }
+    const txt = await r.text();
+    let j;
+    try { j = JSON.parse(txt); } catch(x){ throw new Error('Server ne ghalat jawab diya (HTTP '+r.status+')'); }
+    if (j && j.auth===false) { sessionExpired(); throw new Error('Session khatam'); }
     return j;
+  } catch(e){
+    if (e && e.name==='AbortError') throw new Error('Server ne bohat der laga di (timeout)');
+    throw e;
   } finally { clearTimeout(to); }
 }
 function sessionExpired(){
@@ -465,24 +470,48 @@ function sessionExpired(){
   USER.token = ''; LS.setItem('user', JSON.stringify(USER));
   $('lgEmail').value = USER.email; LG(1); toast('Session khatam - dobara login karein','bad');
 }
+let lastErr = '';
 function savePending(){
   LS.setItem(K('pending'), JSON.stringify(pending));
   const p=$('pend');
-  if (pending.length) { p.style.display='block'; p.textContent=pending.length+' change offline saved, internet aate hi sync honge.'; } else p.style.display='none';
+  if (pending.length) {
+    p.style.display='block';
+    p.textContent = pending.length+' change abhi sync nahi hui'+(lastErr?' ('+lastErr+')':'')+' - yahan tap karke dobara try karein';
+  } else { p.style.display='none'; lastErr=''; }
 }
+$('pend').onclick = async () => {
+  const ok = await flush();
+  toast(ok ? 'Sab sync ho gaya' : 'Sync fail: '+(lastErr||'unknown'), ok?'ok':'bad');
+};
 // Har change queue me jata hai, phir server ko batch me. id se upsert hota hai, is liye dobara bhejna safe hai.
+function deadAdd(ops){ const k='dead_'+(USER?USER.email:''); const d=jget(k,[]); LS.setItem(k, JSON.stringify(d.concat(ops))); }
 async function flush(){
   if (!USER || !USER.token || !URL_ || flushing || !pending.length) return !pending.length;
   flushing = true;
   try {
-    const sent = pending.slice();
-    const j = await api({ action:'batch', token:USER.token, ops:sent });
-    if (!j.ok) throw new Error(j.error||'fail');
-    pending = pending.slice(sent.length); savePending();
-    return !pending.length;
-  } catch(e){ return false; }
+    while (pending.length) {
+      const sent = pending.slice(0, 20);              // chhote batches: ek fail ho to baqi progress save rahe
+      let j;
+      try { j = await api({ action:'batch', token:USER.token, ops:sent }); }
+      catch(e){ throw e; }                             // net / timeout / session: queue wesi hi rahe, baad me retry
+      if (!j.ok) {
+        // server ne is batch ko qabool nahi kiya: ek ek karke bhejein taake ek kharab record baqi sab ko na roke
+        let bad = 0;
+        for (const op of sent) {
+          const r = await api({ action:'batch', token:USER.token, ops:[op] });
+          if (!r.ok) { deadAdd([op]); bad++; lastErr = r.error||'Server error'; }
+        }
+        if (bad) toast(bad+' change server ne reject ki - phone me mehfooz hai', 'bad');
+      }
+      pending = pending.slice(sent.length); savePending();
+    }
+    lastErr = ''; savePending();
+    return true;
+  } catch(e){ lastErr = (e && e.message) ? e.message : 'fail'; savePending(); return false; }
   finally { flushing = false; }
 }
+// Net ho to bhi aur na ho to bhi: har 30 second baad pending dobara bhejne ki koshish
+setInterval(() => { if (pending.length && !flushing && USER && USER.token) flush(); }, 30000);
 function queue(op){
   mut++; pending.push(op); savePending();
   flush().then(ok => { if (!ok && pending.length) toast('Offline - baad me sync hoga',''); });
@@ -499,10 +528,10 @@ async function load(){
     rows = (j.rows||[]).map(expand);
     if (j.name && j.name!==USER.name) { USER.name=j.name; LS.setItem('user', JSON.stringify(USER)); }
     cacheRows(); render(); return true;
-  } catch(e){ return false; }
+  } catch(e){ lastErr = (e && e.message) ? e.message : 'fail'; return false; }
   finally { loading = false; $('btnRef').classList.remove('spin'); }
 }
-$('btnRef').onclick = async () => { render(); const ok = await load(); toast(ok?'Refresh ho gaya ('+rows.length+' records)':'Connection fail - internet check karein', ok?'ok':'bad'); };
+$('btnRef').onclick = async () => { render(); const ok = await load(); toast(ok?'Refresh ho gaya ('+rows.length+' records)':'Fail: '+(lastErr||'internet check karein'), ok?'ok':'bad'); };
 
 /* ================= FORM ================= */
 function chipGet(g){ const a=$(g).querySelector('.chip.on'); return a ? a.dataset.v : ''; }
